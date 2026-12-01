@@ -30,9 +30,11 @@ class OpenMeteoWeatherService @Inject constructor(
             return
         }
 
+        val latitude = if (location.isCurrentPosition) toWeatherGrid(location.latitude) else location.latitude
+        val longitude = if (location.isCurrentPosition) toWeatherGrid(location.longitude) else location.longitude
         Observable.zip(
-            api.forecast(location.latitude, location.longitude),
-            api.airQuality(location.latitude, location.longitude)
+            api.forecast(latitude, longitude),
+            api.airQuality(latitude, longitude)
                 .subscribeOn(Schedulers.io())
                 .timeout(6, TimeUnit.SECONDS)
                 .onErrorReturnItem(JsonObject())
@@ -81,8 +83,8 @@ class OpenMeteoWeatherService @Inject constructor(
         }
 
         // A roughly 5 km grid is sufficient for local weather.
-        val latitude = kotlin.math.round(location.latitude * 20f) / 20f
-        val longitude = kotlin.math.round(location.longitude * 20f) / 20f
+        val latitude = toWeatherGrid(location.latitude)
+        val longitude = toWeatherGrid(location.longitude)
         val query = "$latitude,$longitude"
         val localPosition = Location(
             cityId = "gps:$query", latitude = latitude, longitude = longitude,
@@ -98,6 +100,8 @@ class OpenMeteoWeatherService @Inject constructor(
 
     private fun JsonObject.text(key: String): String =
         get(key)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString.orEmpty()
+
+    private fun toWeatherGrid(coordinate: Float): Float = kotlin.math.round(coordinate * 20f) / 20f
 
     private fun validCoordinates(latitude: Float, longitude: Float): Boolean =
         latitude in -90f..90f && longitude in -180f..180f
