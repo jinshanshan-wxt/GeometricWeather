@@ -31,6 +31,20 @@ jobs:
           cache: gradle
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
+      - name: Restore personal signing key
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/feature/open-meteo'
+        env:
+          SIGNING_STORE: ${{ secrets.GW_SIGNING_STORE }}
+          SIGNING_PASSWORD: ${{ secrets.GW_SIGNING_PASSWORD }}
+        run: |
+          set -eu
+          umask 077
+          store=$(mktemp)
+          trap 'rm -f "$store"' EXIT
+          printf '%s' "$SIGNING_STORE" | base64 --decode > "$store"
+          mkdir -p ~/.android
+          keytool -importkeystore -noprompt -srckeystore "$store" -srcstoretype PKCS12 -srcstorepass:env SIGNING_PASSWORD -srcalias androiddebugkey -destkeystore "$RUNNER_TEMP/gw-debug.jks" -deststoretype JKS -deststorepass android -destkeypass android -destalias androiddebugkey
+          mv "$RUNNER_TEMP/gw-debug.jks" ~/.android/debug.keystore
       - name: Build with Gradle
         run: ./gradlew :app:assembleFdroidDebug :app:assembleFdroidDebugAndroidTest --stacktrace
       - uses: actions/upload-artifact@v4
