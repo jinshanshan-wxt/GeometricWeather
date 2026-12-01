@@ -14,7 +14,7 @@ import android.util.Log
 import java.util.concurrent.TimeUnit
 
 private const val FIX_TIMEOUT_MILLIS = 20_000L
-private const val GNSS_COLD_START_TIMEOUT_MILLIS = 90_000L
+private const val FOREGROUND_FIX_TIMEOUT_MILLIS = 12_000L
 private val MAX_CACHED_AGE_NANOS = TimeUnit.HOURS.toNanos(48)
 
 @SuppressLint("MissingPermission")
@@ -69,19 +69,9 @@ open class AndroidLocationService : LocationService() {
             return@onMain
         }
 
-        val waitForColdStart = !background &&
-            LocationManager.GPS_PROVIDER in registered &&
-            LocationManager.NETWORK_PROVIDER !in providers
-
-        request.scheduleTimeout(FIX_TIMEOUT_MILLIS) {
-            if (waitForColdStart) {
-                Log.d("GeoWeatherLocation", "Waiting for a GNSS cold start without network location")
-                request.scheduleTimeout(GNSS_COLD_START_TIMEOUT_MILLIS - FIX_TIMEOUT_MILLIS) {
-                    request.complete(null)
-                }
-            } else {
-                request.complete(if (background) lastKnownLocation(manager, providers) else null)
-            }
+        val timeout = if (background) FIX_TIMEOUT_MILLIS else FOREGROUND_FIX_TIMEOUT_MILLIS
+        request.scheduleTimeout(timeout) {
+            request.complete(if (background) lastKnownLocation(manager, providers) else null)
         }
     }
 
