@@ -11,14 +11,10 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import android.util.Log
-import java.util.concurrent.TimeUnit
 
-private const val FIX_TIMEOUT_MILLIS = 20_000L
 private const val FOREGROUND_FIX_TIMEOUT_MILLIS = 15_000L
 private const val FOREGROUND_FIX_INTERVAL_MILLIS = 1_000L
-private val MAX_CACHED_AGE_NANOS = TimeUnit.HOURS.toNanos(48)
 
 @SuppressLint("MissingPermission")
 open class AndroidLocationService : LocationService() {
@@ -37,75 +33,53 @@ open class AndroidLocationService : LocationService() {
             return@onMain
         }
 
-        val providers = try {
-            manager.getProviders(true).filter { it == LocationManager.GPS_PROVIDER }
-        } catch (e: SecurityException) {
-            Log.w("GeoWeatherLocation", "Cannot enumerate location providers", e)
-            emptyList()
-        }
-
-        if (providers.isEmpty()) {
+        if (!androidx.core.location.LocationManagerCompat.isLocationEnabled(manager)) {
             callback.onCompleted(null)
             return@onMain
         }
 
-        val request = FixRequest(manager, callback, requireFreshFix = !background)
+        val providers = listOfNotNull(
+            LocationManager.FUSED_PROVIDER.takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.S },
+            LocationManager.NETWORK_PROVIDER,
+            LocationManager.GPS_PROVIDER,
+            LocationManager.PASSIVE_PROVIDER
+        )
+        val bestProvider = providers.firstOrNull { it in manager.allProviders } ?: LocationManager.PASSIVE_PROVIDER
+        val request = FixRequest(manager, callback)
         activeRequest = request
-        val registered = providers.filter { provider ->
-            try {
-                if (!background && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    // Breezy Weather uses a one-second balanced request. Use the GPS
-                    // provider explicitly to keep positioning independent of Play services.
-                    val locationRequest = LocationRequest.Builder(FOREGROUND_FIX_INTERVAL_MILLIS)
-                        .setQuality(LocationRequest.QUALITY_BALANCED_POWER_ACCURACY)
-                        .build()
-                    Log.d("GeoWeatherLocation", "Requesting GPS updates every second")
-                    manager.requestLocationUpdates(provider, locationRequest, context.mainExecutor, request)
-                } else {
-                    val interval = if (background) 0L else FOREGROUND_FIX_INTERVAL_MILLIS
-                    manager.requestLocationUpdates(provider, interval, 0f, request, handler.looper)
-                }
-                true
-            } catch (e: SecurityException) {
-                Log.d("GeoWeatherLocation", "Location permission unavailable for " + provider, e)
-                false
-            } catch (e: IllegalArgumentException) {
-                Log.d("GeoWeatherLocation", "Location provider unavailable: " + provider, e)
-                false
+        try {
+            Log.d("GeoWeatherLocation", "Requesting Android location from " + bestProvider)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val locationRequest = LocationRequest.Builder(FOREGROUND_FIX_INTERVAL_MILLIS)
+                    .setQuality(LocationRequest.QUALITY_BALANCED_POWER_ACCURACY)
+                    .build()
+                manager.requestLocationUpdates(bestProvider, locationRequest, context.mainExecutor, request)
+            } else {
+                manager.requestLocationUpdates(bestProvider, FOREGROUND_FIX_INTERVAL_MILLIS, 0f, request, handler.looper)
             }
-        }
-
-        if (registered.isEmpty()) {
-            request.complete(if (background) lastKnownLocation(manager, providers) else null)
+        } catch (e: SecurityException) {
+            Log.d("GeoWeatherLocation", "Location permission unavailable", e)
+            request.complete(null)
+            return@onMain
+        } catch (e: IllegalArgumentException) {
+            Log.d("GeoWeatherLocation", "Location provider unavailable", e)
+            request.complete(null)
             return@onMain
         }
 
-        val timeout = if (background) FIX_TIMEOUT_MILLIS else FOREGROUND_FIX_TIMEOUT_MILLIS
-        request.scheduleTimeout(timeout) {
-            request.complete(if (background) lastKnownLocation(manager, providers) else null)
+        request.scheduleTimeout(FOREGROUND_FIX_TIMEOUT_MILLIS) {
+            val cached = providers.asSequence().mapNotNull { provider ->
+                try {
+                    manager.getLastKnownLocation(provider)
+                } catch (_: SecurityException) {
+                    null
+                } catch (_: IllegalArgumentException) {
+                    null
+                }
+            }.firstOrNull()
+            if (cached != null) Log.d("GeoWeatherLocation", "Using last known position from " + cached.provider)
+            request.complete(cached)
         }
-    }
-
-    private fun lastKnownLocation(manager: LocationManager, providers: List<String>): Location? {
-        val now = SystemClock.elapsedRealtimeNanos()
-        val latest = providers.mapNotNull { provider ->
-            try {
-                manager.getLastKnownLocation(provider)
-            } catch (_: SecurityException) {
-                null
-            } catch (_: IllegalArgumentException) {
-                null
-            }
-        }.filter { now - it.elapsedRealtimeNanos in 0..MAX_CACHED_AGE_NANOS }
-            .maxByOrNull { it.elapsedRealtimeNanos }
-
-        if (latest == null) {
-            Log.d("GeoWeatherLocation", "No fresh fix or usable cached position")
-        } else {
-            val ageMinutes = TimeUnit.NANOSECONDS.toMinutes(now - latest.elapsedRealtimeNanos)
-            Log.d("GeoWeatherLocation", "Using cached position from " + latest.provider + ", age=" + ageMinutes + " min")
-        }
-        return latest
     }
 
     override fun cancel() = onMain { cancelActiveRequest() }
@@ -130,10 +104,8 @@ open class AndroidLocationService : LocationService() {
 
     private inner class FixRequest(
         val manager: LocationManager,
-        private val callback: LocationCallback,
-        private val requireFreshFix: Boolean
+        private val callback: LocationCallback
     ) : LocationListener {
-        private val startedAtNanos = SystemClock.elapsedRealtimeNanos()
         var timeout: Runnable? = null
             private set
 
@@ -145,15 +117,12 @@ open class AndroidLocationService : LocationService() {
 
         fun complete(location: Location?) {
             if (activeRequest !== this) return
-            if (requireFreshFix && location == null) {
-                Log.d("GeoWeatherLocation", "No fresh position received for foreground request")
-            }
+            if (location == null) Log.d("GeoWeatherLocation", "No position from Android providers")
             cancelActiveRequest()
             callback.onCompleted(location?.let { Result(it.latitude.toFloat(), it.longitude.toFloat()) })
         }
 
         override fun onLocationChanged(location: Location) {
-            if (requireFreshFix && location.elapsedRealtimeNanos < startedAtNanos) return
             Log.d("GeoWeatherLocation", "Received position from " + location.provider)
             complete(location)
         }
