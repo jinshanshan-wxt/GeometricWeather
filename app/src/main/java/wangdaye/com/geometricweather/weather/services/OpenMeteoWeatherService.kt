@@ -1,10 +1,6 @@
 package wangdaye.com.geometricweather.weather.services
 
 import android.content.Context
-import android.location.Address
-import android.location.Geocoder
-import android.location.LocationManager
-import android.util.Log
 import com.google.gson.JsonObject
 import io.reactivex.Observable
 import io.reactivex.disposables.CompositeDisposable
@@ -78,59 +74,24 @@ class OpenMeteoWeatherService @Inject constructor(
         }.orEmpty()
     }
 
-    @Suppress("DEPRECATION")
     override fun requestLocation(context: Context, location: Location, callback: RequestLocationCallback) {
-        val query = "${location.latitude},${location.longitude}"
         if (!validCoordinates(location.latitude, location.longitude)) {
-            callback.requestLocationFailed(query)
+            callback.requestLocationFailed("")
             return
         }
 
-        Observable.fromCallable<List<Address>> {
-            try {
-                val manager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
-                // The system geocoder can send the coordinates to a separate network service.
-                if (manager?.isProviderEnabled(LocationManager.NETWORK_PROVIDER) == true &&
-                    Geocoder.isPresent()
-                ) {
-                    Geocoder(context).getFromLocation(
-                        location.latitude.toDouble(), location.longitude.toDouble(), 1
-                    ).orEmpty()
-                } else {
-                    emptyList()
-                }
-            } catch (error: Exception) {
-                Log.d("GeoWeatherLocation", "Reverse geocoder returned no address", error)
-                emptyList()
-            }
-        }
-            .subscribeOn(Schedulers.io())
-            .timeout(3, TimeUnit.SECONDS)
-            .onErrorReturn { error ->
-                Log.d("GeoWeatherLocation", "Reverse geocoding unavailable", error)
-                emptyList()
-            }
-            .map { addresses ->
-                val address = addresses.firstOrNull()
-                val unchangedPosition = location.isUsable && location.weatherSource == WeatherSource.OPEN_METEO &&
-                    location.cityId == "gps:$query"
-                Location(
-                    cityId = "gps:$query", latitude = location.latitude, longitude = location.longitude,
-                    timeZone = location.timeZone,
-                    country = address?.countryName ?: if (unchangedPosition) location.country else "",
-                    province = address?.adminArea ?: if (unchangedPosition) location.province else "",
-                    city = address?.locality ?: address?.subAdminArea ?: if (unchangedPosition) location.city else "",
-                    district = address?.subLocality ?: if (unchangedPosition) location.district else "",
-                    weatherSource = WeatherSource.OPEN_METEO,
-                    isCurrentPosition = location.isCurrentPosition, isResidentPosition = location.isResidentPosition,
-                    isChina = address?.countryCode?.let { it == "CN" } ?: (unchangedPosition && location.isChina)
-                )
-            }
-            .compose(SchedulerTransformer.create())
-            .subscribe(ObserverContainer(requests, object : BaseObserver<Location>() {
-                override fun onSucceed(result: Location) = callback.requestLocationSuccess(query, listOf(result))
-                override fun onFailed() = callback.requestLocationFailed(query)
-            }))
+        // A roughly 5 km grid is sufficient for local weather.
+        val latitude = kotlin.math.round(location.latitude * 20f) / 20f
+        val longitude = kotlin.math.round(location.longitude * 20f) / 20f
+        val query = "$latitude,$longitude"
+        val localPosition = Location(
+            cityId = "gps:$query", latitude = latitude, longitude = longitude,
+            timeZone = location.timeZone, country = "", province = "", city = "", district = "",
+            weatherSource = WeatherSource.OPEN_METEO,
+            isCurrentPosition = location.isCurrentPosition, isResidentPosition = location.isResidentPosition,
+            isChina = false
+        )
+        callback.requestLocationSuccess(query, listOf(localPosition))
     }
 
     override fun cancel() = requests.clear()

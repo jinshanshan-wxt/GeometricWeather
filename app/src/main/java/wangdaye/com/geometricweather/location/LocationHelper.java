@@ -109,7 +109,10 @@ public class LocationHelper {
             }
         };
 
-        final LocationProvider provider = SettingsManager.getInstance(context).getLocationProvider();
+        final SettingsManager settings = SettingsManager.getInstance(context);
+        final LocationProvider provider = settings.getWeatherSource() == WeatherSource.OPEN_METEO
+                ? LocationProvider.NATIVE
+                : settings.getLocationProvider();
         final LocationService service = getLocationService(provider);
         if (service.getPermissions().length != 0) {
             // if needs any location permission.
@@ -203,7 +206,10 @@ public class LocationHelper {
         //      Q:   foreground location + background location.
         //      K-P: foreground location.
 
-        final LocationProvider provider = SettingsManager.getInstance(context).getLocationProvider();
+        final SettingsManager settings = SettingsManager.getInstance(context);
+        final LocationProvider provider = settings.getWeatherSource() == WeatherSource.OPEN_METEO
+                ? LocationProvider.NATIVE
+                : settings.getLocationProvider();
         final LocationService service = getLocationService(provider);
 
         String[] permissions = service.getPermissions();

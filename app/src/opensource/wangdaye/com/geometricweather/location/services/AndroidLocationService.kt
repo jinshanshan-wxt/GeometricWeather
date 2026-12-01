@@ -35,10 +35,7 @@ open class AndroidLocationService : LocationService() {
         }
 
         val providers = try {
-            val usable = listOf(
-                LocationManager.FUSED_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER
-            )
-            manager.getProviders(true).filter { it in usable }
+            manager.getProviders(true).filter { it == LocationManager.GPS_PROVIDER }
         } catch (e: SecurityException) {
             Log.w("GeoWeatherLocation", "Cannot enumerate location providers", e)
             emptyList()
@@ -77,7 +74,7 @@ open class AndroidLocationService : LocationService() {
 
     private fun lastKnownLocation(manager: LocationManager, providers: List<String>): Location? {
         val now = SystemClock.elapsedRealtimeNanos()
-        val latest = (providers + LocationManager.PASSIVE_PROVIDER).mapNotNull { provider ->
+        val latest = providers.mapNotNull { provider ->
             try {
                 manager.getLastKnownLocation(provider)
             } catch (_: SecurityException) {
