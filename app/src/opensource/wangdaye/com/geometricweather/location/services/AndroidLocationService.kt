@@ -6,9 +6,9 @@ import android.content.Context
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.location.OnNmeaMessageListener
 import android.os.Build
 import android.os.Bundle
-import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -50,10 +50,8 @@ open class AndroidLocationService : LocationService() {
 
         val request = FixRequest(manager, callback, requireFreshFix = !background)
         activeRequest = request
-        if (!background && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            request.scheduleTimeout(FOREGROUND_FIX_TIMEOUT_MILLIS) { request.complete(null) }
-            request.requestCurrentGpsFix(context)
-            return@onMain
+        if (!background && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            request.listenForSatelliteOutput()
         }
 
         val registered = providers.filter { provider ->
@@ -102,6 +100,36 @@ open class AndroidLocationService : LocationService() {
         return latest
     }
 
+    private fun parseSatelliteFix(message: String): Location? {
+        val sentence = message.trim()
+        val checksumStart = sentence.indexOf('*')
+        if (!sentence.startsWith('$') || checksumStart < 1 || checksumStart + 3 != sentence.length) return null
+        val payload = sentence.substring(1, checksumStart)
+        val checksum = sentence.substring(checksumStart + 1).toIntOrNull(16)
+        if (payload.fold(0) { sum, character -> sum xor character.toInt() } != checksum) return null
+        val fields = payload.split(',')
+        if (fields.size < 8 || !fields[0].endsWith("GGA")) return null
+        if (fields[6].toIntOrNull() !in setOf(1, 2, 4, 5) || (fields[7].toIntOrNull() ?: 0) < 4) return null
+
+        val latitude = nmeaCoordinate(fields[2], fields[3], 'N', 'S', 90) ?: return null
+        val longitude = nmeaCoordinate(fields[4], fields[5], 'E', 'W', 180) ?: return null
+        return Location(LocationManager.GPS_PROVIDER).apply {
+            this.latitude = latitude
+            this.longitude = longitude
+        }
+    }
+
+    private fun nmeaCoordinate(value: String, hemisphere: String, positive: Char, negative: Char, limit: Int): Double? {
+        val direction = hemisphere.singleOrNull()
+        if (direction != positive && direction != negative) return null
+        val packed = value.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 } ?: return null
+        val degrees = (packed / 100).toInt()
+        val minutes = packed % 100
+        val coordinate = degrees + minutes / 60
+        if (minutes >= 60 || coordinate > limit) return null
+        return if (direction == negative) -coordinate else coordinate
+    }
+
     override fun cancel() = onMain { cancelActiveRequest() }
 
     override val permissions: Array<String>
@@ -114,9 +142,11 @@ open class AndroidLocationService : LocationService() {
     private fun cancelActiveRequest() {
         val request = activeRequest ?: return
         activeRequest = null
-        request.cancellation.cancel()
         request.timeout?.let { handler.removeCallbacks(it) }
         try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                request.nmeaListener?.let { request.manager.removeNmeaListener(it) }
+            }
             request.manager.removeUpdates(request)
         } catch (e: SecurityException) {
             Log.d("GeoWeatherLocation", "Location permission changed before cancellation", e)
@@ -128,47 +158,35 @@ open class AndroidLocationService : LocationService() {
         private val callback: LocationCallback,
         private val requireFreshFix: Boolean
     ) : LocationListener {
-        val cancellation = CancellationSignal()
+        var nmeaListener: OnNmeaMessageListener? = null
+            private set
+        private val startedAtMillis = System.currentTimeMillis()
+        private var sawNmea = false
         private val startedAtNanos = SystemClock.elapsedRealtimeNanos()
         var timeout: Runnable? = null
             private set
 
-        @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
-        fun requestCurrentGpsFix(context: Context) {
-            try {
-                Log.d("GeoWeatherLocation", "Requesting a single fix from GPS_PROVIDER")
-                manager.getCurrentLocation(LocationManager.GPS_PROVIDER, cancellation, context.mainExecutor) { location ->
-                    if (activeRequest !== this) return@getCurrentLocation
-                    if (location == null) {
-                        Log.d("GeoWeatherLocation", "Single GPS request returned no position")
-                        complete(null)
-                    } else if (location.elapsedRealtimeNanos >= startedAtNanos) {
-                        onLocationChanged(location)
-                    } else {
-                        // A recent cached result can be returned by getCurrentLocation.
-                        // Keep listening for a fresh fix within the original time budget.
-                        startFreshGpsListener()
+        @androidx.annotation.RequiresApi(Build.VERSION_CODES.N)
+        fun listenForSatelliteOutput() {
+            val listener = OnNmeaMessageListener { message, timestamp ->
+                if (activeRequest === this) {
+                    if (!sawNmea) {
+                        sawNmea = true
+                        Log.d("GeoWeatherLocation", "Received satellite receiver output")
+                    }
+                    if (timestamp >= startedAtMillis) parseSatelliteFix(message)?.let {
+                        Log.d("GeoWeatherLocation", "Received a valid NMEA satellite fix")
+                        complete(it)
                     }
                 }
-            } catch (e: SecurityException) {
-                Log.d("GeoWeatherLocation", "Single GPS request was denied", e)
-                complete(null)
-            } catch (e: IllegalArgumentException) {
-                Log.d("GeoWeatherLocation", "GPS provider unavailable for single request", e)
-                complete(null)
             }
-        }
-
-        private fun startFreshGpsListener() {
             try {
-                Log.d("GeoWeatherLocation", "Single GPS request returned an old fix; waiting for a fresh fix")
-                manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 0L, 0f, this, handler.looper)
+                if (manager.addNmeaListener(listener, handler)) {
+                    nmeaListener = listener
+                    Log.d("GeoWeatherLocation", "Listening for NMEA satellite fixes")
+                }
             } catch (e: SecurityException) {
-                Log.d("GeoWeatherLocation", "Fresh GPS listener was denied", e)
-                complete(null)
-            } catch (e: IllegalArgumentException) {
-                Log.d("GeoWeatherLocation", "GPS provider unavailable for fresh listener", e)
-                complete(null)
+                Log.d("GeoWeatherLocation", "Satellite output listener was denied", e)
             }
         }
 
