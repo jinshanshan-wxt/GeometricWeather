@@ -49,7 +49,7 @@ open class AndroidLocationService : LocationService() {
             return@onMain
         }
 
-        val request = FixRequest(manager, callback)
+        val request = FixRequest(manager, callback, requireFreshFix = !background)
         activeRequest = request
         val registered = providers.filter { provider ->
             try {
@@ -65,7 +65,7 @@ open class AndroidLocationService : LocationService() {
         }
 
         if (registered.isEmpty()) {
-            request.complete(lastKnownLocation(manager, providers))
+            request.complete(if (background) lastKnownLocation(manager, providers) else null)
             return@onMain
         }
 
@@ -74,14 +74,13 @@ open class AndroidLocationService : LocationService() {
             LocationManager.NETWORK_PROVIDER !in providers
 
         request.scheduleTimeout(FIX_TIMEOUT_MILLIS) {
-            val cached = lastKnownLocation(manager, providers)
-            if (cached == null && waitForColdStart) {
+            if (waitForColdStart) {
                 Log.d("GeoWeatherLocation", "Waiting for a GNSS cold start without network location")
                 request.scheduleTimeout(GNSS_COLD_START_TIMEOUT_MILLIS - FIX_TIMEOUT_MILLIS) {
-                    request.complete(lastKnownLocation(manager, providers))
+                    request.complete(null)
                 }
             } else {
-                request.complete(cached)
+                request.complete(if (background) lastKnownLocation(manager, providers) else null)
             }
         }
     }
@@ -130,8 +129,10 @@ open class AndroidLocationService : LocationService() {
 
     private inner class FixRequest(
         val manager: LocationManager,
-        private val callback: LocationCallback
+        private val callback: LocationCallback,
+        private val requireFreshFix: Boolean
     ) : LocationListener {
+        private val startedAtNanos = SystemClock.elapsedRealtimeNanos()
         var timeout: Runnable? = null
             private set
 
@@ -143,11 +144,18 @@ open class AndroidLocationService : LocationService() {
 
         fun complete(location: Location?) {
             if (activeRequest !== this) return
+            if (requireFreshFix && location == null) {
+                Log.d("GeoWeatherLocation", "No fresh position received for foreground request")
+            }
             cancelActiveRequest()
             callback.onCompleted(location?.let { Result(it.latitude.toFloat(), it.longitude.toFloat()) })
         }
 
-        override fun onLocationChanged(location: Location) = complete(location)
+        override fun onLocationChanged(location: Location) {
+            if (requireFreshFix && location.elapsedRealtimeNanos < startedAtNanos) return
+            Log.d("GeoWeatherLocation", "Received position from " + location.provider)
+            complete(location)
+        }
         override fun onStatusChanged(provider: String, status: Int, extras: Bundle) = Unit
         override fun onProviderEnabled(provider: String) = Unit
         override fun onProviderDisabled(provider: String) = Unit

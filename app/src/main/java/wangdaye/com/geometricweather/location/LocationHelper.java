@@ -113,7 +113,8 @@ public class LocationHelper {
         final LocationService service = getLocationService(provider);
         if (service.getPermissions().length != 0) {
             // if needs any location permission.
-            if (!NetworkUtils.isAvailable(context) || (ActivityCompat.checkSelfPermission(
+            if ((provider != LocationProvider.NATIVE && !NetworkUtils.isAvailable(context))
+                    || (ActivityCompat.checkSelfPermission(
                     context,
                     Manifest.permission.ACCESS_COARSE_LOCATION
             ) != PackageManager.PERMISSION_GRANTED && ActivityCompat.checkSelfPermission(

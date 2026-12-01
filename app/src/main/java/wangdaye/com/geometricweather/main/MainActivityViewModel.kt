@@ -95,7 +95,7 @@ class MainActivityViewModel @Inject constructor(
             ignoredFormattedId = id,
         ) { newList, _ ->
             initCompleted = true
-            newList?.let { updateInnerData(it) }
+            newList?.let { updateInnerData(it, recheckPosition = true) }
         }
     }
 
@@ -115,7 +115,7 @@ class MainActivityViewModel @Inject constructor(
         updateInnerData(total)
     }
 
-    private fun updateInnerData(total: List<Location>) {
+    private fun updateInnerData(total: List<Location>, recheckPosition: Boolean = false) {
         // get valid locations and current index.
         val valid = Location.excludeInvalidResidentLocation(
             getApplication(),
@@ -133,7 +133,7 @@ class MainActivityViewModel @Inject constructor(
         indicator.setValue(Indicator(total = valid.size, index = index))
 
         // update current location.
-        setCurrentLocation(valid[index])
+        setCurrentLocation(valid[index], recheckPosition)
 
         // check difference in valid locations.
         val diffInValidLocations = validLocationList.value?.locationList != valid
@@ -154,11 +154,13 @@ class MainActivityViewModel @Inject constructor(
         )
     }
 
-    private fun setCurrentLocation(location: Location) {
+    private fun setCurrentLocation(location: Location, recheckPosition: Boolean = false) {
+        val selectedCurrentPosition = location.isCurrentPosition &&
+            currentLocation.value?.location?.isCurrentPosition == false
         currentLocation.setValue(DayNightLocation(location = location))
         savedStateHandle[KEY_FORMATTED_ID] = location.formattedId
 
-        checkToUpdateCurrentLocation()
+        checkToUpdateCurrentLocation(recheckPosition || selectedCurrentPosition)
     }
 
     private fun onUpdateResult(
@@ -178,11 +180,11 @@ class MainActivityViewModel @Inject constructor(
         updating = false
     }
 
-    private fun checkToUpdateCurrentLocation() {
+    private fun checkToUpdateCurrentLocation(recheckPosition: Boolean) {
         // is not loading
         if (!updating) {
-            // if already valid, just return.
-            if (currentLocationIsValid()) {
+            val needsPosition = recheckPosition && currentLocation.value?.location?.isCurrentPosition == true
+            if (!needsPosition && currentLocationIsValid()) {
                 return
             }
 
@@ -285,7 +287,9 @@ class MainActivityViewModel @Inject constructor(
     }
 
     fun checkToUpdate() {
-        checkToUpdateCurrentLocation()
+        if (initCompleted) {
+            checkToUpdateCurrentLocation(recheckPosition = true)
+        }
     }
 
     fun updateLocationFromBackground(location: Location) {

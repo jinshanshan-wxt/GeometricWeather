@@ -121,11 +121,10 @@ class MainActivityRepository @Inject constructor(
                 if (requestLocation.formattedId != location.formattedId) {
                     return
                 }
-                getWeatherWithValidLocationInformation(
-                    context,
+                callback.onCompleted(
                     requestLocation,
-                    true,
-                    callback
+                    locationFailed = true,
+                    weatherRequestFailed = false
                 )
             }
         }
