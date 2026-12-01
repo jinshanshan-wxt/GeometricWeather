@@ -6,7 +6,9 @@ import android.content.Context
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -48,6 +50,12 @@ open class AndroidLocationService : LocationService() {
 
         val request = FixRequest(manager, callback, requireFreshFix = !background)
         activeRequest = request
+        if (!background && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            request.scheduleTimeout(FOREGROUND_FIX_TIMEOUT_MILLIS) { request.complete(null) }
+            request.requestCurrentGpsFix(context)
+            return@onMain
+        }
+
         val registered = providers.filter { provider ->
             try {
                 manager.requestLocationUpdates(provider, 0L, 0f, request, Looper.getMainLooper())
@@ -106,6 +114,7 @@ open class AndroidLocationService : LocationService() {
     private fun cancelActiveRequest() {
         val request = activeRequest ?: return
         activeRequest = null
+        request.cancellation.cancel()
         request.timeout?.let { handler.removeCallbacks(it) }
         try {
             request.manager.removeUpdates(request)
@@ -119,9 +128,49 @@ open class AndroidLocationService : LocationService() {
         private val callback: LocationCallback,
         private val requireFreshFix: Boolean
     ) : LocationListener {
+        val cancellation = CancellationSignal()
         private val startedAtNanos = SystemClock.elapsedRealtimeNanos()
         var timeout: Runnable? = null
             private set
+
+        @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
+        fun requestCurrentGpsFix(context: Context) {
+            try {
+                Log.d("GeoWeatherLocation", "Requesting a single fix from GPS_PROVIDER")
+                manager.getCurrentLocation(LocationManager.GPS_PROVIDER, cancellation, context.mainExecutor) { location ->
+                    if (activeRequest !== this) return@getCurrentLocation
+                    if (location == null) {
+                        Log.d("GeoWeatherLocation", "Single GPS request returned no position")
+                        complete(null)
+                    } else if (location.elapsedRealtimeNanos >= startedAtNanos) {
+                        onLocationChanged(location)
+                    } else {
+                        // A recent cached result can be returned by getCurrentLocation.
+                        // Keep listening for a fresh fix within the original time budget.
+                        startFreshGpsListener()
+                    }
+                }
+            } catch (e: SecurityException) {
+                Log.d("GeoWeatherLocation", "Single GPS request was denied", e)
+                complete(null)
+            } catch (e: IllegalArgumentException) {
+                Log.d("GeoWeatherLocation", "GPS provider unavailable for single request", e)
+                complete(null)
+            }
+        }
+
+        private fun startFreshGpsListener() {
+            try {
+                Log.d("GeoWeatherLocation", "Single GPS request returned an old fix; waiting for a fresh fix")
+                manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 0L, 0f, this, handler.looper)
+            } catch (e: SecurityException) {
+                Log.d("GeoWeatherLocation", "Fresh GPS listener was denied", e)
+                complete(null)
+            } catch (e: IllegalArgumentException) {
+                Log.d("GeoWeatherLocation", "GPS provider unavailable for fresh listener", e)
+                complete(null)
+            }
+        }
 
         fun scheduleTimeout(delayMillis: Long, action: () -> Unit) {
             val task = Runnable { if (activeRequest === this) action() }
